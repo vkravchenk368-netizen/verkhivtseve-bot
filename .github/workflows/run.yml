@@ -1,0 +1,32 @@
+name: Run News Bot
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run bot script
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          ADMIN_ID: ${{ secrets.ADMIN_ID }}
+        run: python bot.py
+
+      - name: Save state
+        run: |
+          git config --local user.email "bot@github.com"
+          git config --local user.name "News Bot"
+          git add state.json || true
+          git diff --staged --quiet || git commit -m "Update state"
+          git push
