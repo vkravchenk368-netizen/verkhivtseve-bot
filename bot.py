@@ -5,6 +5,8 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import html
 import re
+from email.utils import parsedate_to_datetime
+from datetime import datetime, timezone, timedelta
 
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 ADMIN_ID = int(os.environ["ADMIN_ID"].strip())
@@ -12,10 +14,10 @@ CHANNEL_ID = "-1005811520300"
 STATE_FILE = "state.json"
 
 QUERIES = [
-    "Верхівцеве",
-    "Верховцево",
-    "Кам'янське район",
-    "Дніпропетровська область новини"
+    "Верхівцеве when:3d",
+    "Верховцево when:3d",
+    "Кам'янське район when:1d",
+    "Дніпропетровська область новини when:1d"
 ]
 
 def get_feeds():
@@ -89,6 +91,16 @@ def check_moderation(state):
             })
         api_call("answerCallbackQuery", {"callback_query_id": cb["id"]})
 
+def is_fresh(pub_date_str, max_hours=36):
+    if not pub_date_str:
+        return True
+    try:
+        dt = parsedate_to_datetime(pub_date_str)
+        now = datetime.now(timezone.utc)
+        return (now - dt) <= timedelta(hours=max_hours)
+    except Exception:
+        return True
+
 def fetch_and_send_news(state):
     sent_count = 0
     for feed_url in get_feeds():
@@ -99,13 +111,23 @@ def fetch_and_send_news(state):
             with urllib.request.urlopen(req, timeout=15) as resp:
                 xml_data = resp.read()
             root = ET.fromstring(xml_data)
-            for item in root.findall(".//item")[:5]:
+            
+            items = root.findall(".//item")
+            items.sort(
+                key=lambda x: parsedate_to_datetime(x.findtext("pubDate")) if x.findtext("pubDate") else datetime.min.replace(tzinfo=timezone.utc),
+                reverse=True
+            )
+            
+            for item in items:
                 if sent_count >= 5:
                     break
                 link = (item.findtext("link") or "").strip()
                 title = clean_html(item.findtext("title"))
+                pub_date = item.findtext("pubDate")
                 
                 if not link or title in state["seen"]:
+                    continue
+                if not is_fresh(pub_date, max_hours=36):
                     continue
                 
                 state["seen"].append(title)
