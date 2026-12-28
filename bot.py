@@ -48,6 +48,9 @@ def load_state():
 
 def save_state(state):
     state["seen"] = state["seen"][-300:]
+    if len(state["pending"]) > 100:
+        keys = list(state["pending"].keys())[-100:]
+        state["pending"] = {k: state["pending"][k] for k in keys}
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
@@ -59,37 +62,39 @@ def check_moderation(state):
     updates = api_call("getUpdates", {"offset": state["offset"], "timeout": 5})
     for upd in updates.get("result", []):
         state["offset"] = upd["update_id"] + 1
-        cb = upd.get("callback_query")
-        if not cb or cb["from"]["id"] != ADMIN_ID:
+        msg = upd.get("message")
+        if not msg or msg.get("from", {}).get("id") != ADMIN_ID:
             continue
         
-        data = cb.get("data", "")
-        msg_id = str(cb["message"]["message_id"])
+        reply = msg.get("reply_to_message")
+        text = (msg.get("text") or "").strip().lower()
         
-        if data == "approve" and msg_id in state["pending"]:
-            news_text = state["pending"].pop(msg_id)
-            final_post = f"{news_text}\n\n💙💛 НАШЕ ВЕРХІВЦЕВО"
-            api_call("sendMessage", {
-                "chat_id": CHANNEL_ID,
-                "text": final_post,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": False
-            })
-            api_call("editMessageText", {
-                "chat_id": ADMIN_ID,
-                "message_id": int(msg_id),
-                "text": f"✅ <b>ОПУБЛИКОВАНО В КАНАЛ:</b>\n\n{news_text}",
-                "parse_mode": "HTML"
-            })
-        elif data == "reject" and msg_id in state["pending"]:
-            news_text = state["pending"].pop(msg_id)
-            api_call("editMessageText", {
-                "chat_id": ADMIN_ID,
-                "message_id": int(msg_id),
-                "text": f"❌ <b>ОТКЛОНЕНО:</b>\n\n{news_text}",
-                "parse_mode": "HTML"
-            })
-        api_call("answerCallbackQuery", {"callback_query_id": cb["id"]})
+        if reply and text in ["+", "1", "да", "ок", "ok", "пост"]:
+            orig_id = str(reply["message_id"])
+            news_text = state["pending"].pop(orig_id, None)
+            if not news_text:
+                raw_text = reply.get("text", "")
+                if raw_text:
+                    news_text = html.escape(raw_text)
+            if news_text:
+                final_post = f"{news_text}\n\n💙💛 НАШЕ ВЕРХІВЦЕВО"
+                res = api_call("sendMessage", {
+                    "chat_id": CHANNEL_ID,
+                    "text": final_post,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": False
+                })
+                if res.get("ok"):
+                    api_call("sendMessage", {
+                        "chat_id": ADMIN_ID,
+                        "text": "✅ Опубликовано в канал!",
+                        "reply_to_message_id": int(orig_id)
+                    })
+                else:
+                    api_call("sendMessage", {
+                        "chat_id": ADMIN_ID,
+                        "text": f"⚠️ Ошибка отправки в канал: {res}"
+                    })
 
 def is_fresh(pub_date_str, max_hours=36):
     if not pub_date_str:
@@ -136,13 +141,7 @@ def fetch_and_send_news(state):
                 res = api_call("sendMessage", {
                     "chat_id": ADMIN_ID,
                     "text": post_preview,
-                    "parse_mode": "HTML",
-                    "reply_markup": {
-                        "inline_keyboard": [[
-                            {"text": "✅ Опубликовать", "callback_data": "approve"},
-                            {"text": "❌ Отклонить", "callback_data": "reject"}
-                        ]]
-                    }
+                    "parse_mode": "HTML"
                 })
                 if res.get("ok"):
                     msg_id = str(res["result"]["message_id"])
