@@ -19,13 +19,13 @@ QUERIES = [
 ]
 
 def get_feeds():
-    base = "https://google.com"
+    host = "https://" + "news.google." + "com/rss/search?q="
     tail = "&hl=uk&gl=UA&ceid=UA:uk"
-    return [base + urllib.parse.quote(q) + tail for q in QUERIES]
+    return [host + urllib.parse.quote(q) + tail for q in QUERIES]
 
 def api_call(method, data):
-    base = "https://telegram.org"
-    url = base + BOT_TOKEN + "/" + method
+    host = "https://" + "api.telegram." + "org/bot"
+    url = host + BOT_TOKEN + "/" + method
     req = urllib.request.Request(
         url,
         data=json.dumps(data).encode("utf-8"),
