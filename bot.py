@@ -14,10 +14,16 @@ CHANNEL_ID = "-1005811520300"
 STATE_FILE = "state.json"
 
 QUERIES = [
-    "Верхівцеве when:3d",
-    "Верховцево when:3d",
-    "Кам'янське район when:1d",
+    "Верхівцеве when:7d",
+    "Верховцево when:7d",
+    "Верхівцівська громада when:7d",
+    "Кам'янський район новини when:1d",
     "Дніпропетровська область новини when:1d"
+]
+
+STOP_WORDS = [
+    "графік відключень", "без світла", "графік погодинних", 
+    "вул.", "пров.", "просп.", "бульв.", "гороскоп", "погода на"
 ]
 
 def get_feeds():
@@ -38,7 +44,7 @@ def api_call(method, data):
             return json.loads(resp.read().decode("utf-8"))
     except Exception as e:
         print(f"API error ({method}):", e)
-        return {}
+        return {"ok": False, "description": str(e)}
 
 def load_state():
     if os.path.exists(STATE_FILE):
@@ -58,45 +64,65 @@ def clean_html(raw_html):
     text = re.sub(r"<[^>]+>", "", raw_html or "")
     return html.unescape(text).strip()
 
+def rebuild_post_from_msg(msg):
+    text = msg.get("text", "")
+    entities = msg.get("entities", [])
+    link = ""
+    for ent in entities:
+        if ent.get("type") == "text_link" and ent.get("url"):
+            link = ent["url"]
+            break
+    lines = [line.strip() for line in text.split("\n") if line.strip() and "Читати джерело" not in line]
+    title = lines[0] if lines else text
+    if link:
+        return f"<b>{html.escape(title)}</b>\n\n🔗 <a href='{link}'>Читати джерело</a>"
+    return f"<b>{html.escape(title)}</b>"
+
 def check_moderation(state):
     updates = api_call("getUpdates", {"offset": state["offset"], "timeout": 5})
     for upd in updates.get("result", []):
         state["offset"] = upd["update_id"] + 1
-        msg = upd.get("message")
-        if not msg or msg.get("from", {}).get("id") != ADMIN_ID:
+        cb = upd.get("callback_query")
+        if not cb or cb.get("from", {}).get("id") != ADMIN_ID:
             continue
         
-        reply = msg.get("reply_to_message")
-        text = (msg.get("text") or "").strip().lower()
+        data = cb.get("data", "")
+        msg = cb.get("message", {})
+        msg_id = str(msg.get("message_id", ""))
+        news_text = state["pending"].pop(msg_id, None) or rebuild_post_from_msg(msg)
         
-        if reply and text in ["+", "1", "да", "ок", "ok", "пост"]:
-            orig_id = str(reply["message_id"])
-            news_text = state["pending"].pop(orig_id, None)
-            if not news_text:
-                raw_text = reply.get("text", "")
-                if raw_text:
-                    news_text = html.escape(raw_text)
-            if news_text:
-                final_post = f"{news_text}\n\n💙💛 НАШЕ ВЕРХІВЦЕВО"
-                res = api_call("sendMessage", {
-                    "chat_id": CHANNEL_ID,
-                    "text": final_post,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": False
+        if data == "approve" and news_text:
+            final_post = f"{news_text}\n\n💙💛 НАШЕ ВЕРХІВЦЕВО"
+            res = api_call("sendMessage", {
+                "chat_id": CHANNEL_ID,
+                "text": final_post,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": False
+            })
+            if res.get("ok"):
+                api_call("editMessageText", {
+                    "chat_id": ADMIN_ID,
+                    "message_id": int(msg_id),
+                    "text": f"✅ <b>ОПУБЛИКОВАНО В КАНАЛ:</b>\n\n{news_text}",
+                    "parse_mode": "HTML"
                 })
-                if res.get("ok"):
-                    api_call("sendMessage", {
-                        "chat_id": ADMIN_ID,
-                        "text": "✅ Опубликовано в канал!",
-                        "reply_to_message_id": int(orig_id)
-                    })
-                else:
-                    api_call("sendMessage", {
-                        "chat_id": ADMIN_ID,
-                        "text": f"⚠️ Ошибка отправки в канал: {res}"
-                    })
+            else:
+                err = res.get("description", "неизвестная ошибка")
+                api_call("sendMessage", {
+                    "chat_id": ADMIN_ID,
+                    "text": f"⚠️ Не смог выложить в канал. Причина от Telegram:\n<code>{html.escape(str(err))}</code>",
+                    "parse_mode": "HTML"
+                })
+        elif data == "reject" and news_text:
+            api_call("editMessageText", {
+                "chat_id": ADMIN_ID,
+                "message_id": int(msg_id),
+                "text": f"❌ <b>ОТКЛОНЕНО:</b>\n\n{news_text}",
+                "parse_mode": "HTML"
+            })
+        api_call("answerCallbackQuery", {"callback_query_id": cb["id"]})
 
-def is_fresh(pub_date_str, max_hours=36):
+def is_fresh(pub_date_str, max_hours=48):
     if not pub_date_str:
         return True
     try:
@@ -129,10 +155,13 @@ def fetch_and_send_news(state):
                 link = (item.findtext("link") or "").strip()
                 title = clean_html(item.findtext("title"))
                 pub_date = item.findtext("pubDate")
+                title_lower = title.lower()
                 
                 if not link or title in state["seen"]:
                     continue
-                if not is_fresh(pub_date, max_hours=36):
+                if any(sw in title_lower for sw in STOP_WORDS):
+                    continue
+                if not is_fresh(pub_date, max_hours=48):
                     continue
                 
                 state["seen"].append(title)
@@ -141,7 +170,13 @@ def fetch_and_send_news(state):
                 res = api_call("sendMessage", {
                     "chat_id": ADMIN_ID,
                     "text": post_preview,
-                    "parse_mode": "HTML"
+                    "parse_mode": "HTML",
+                    "reply_markup": {
+                        "inline_keyboard": [[
+                            {"text": "✅ Опубликовать", "callback_data": "approve"},
+                            {"text": "❌ Отклонить", "callback_data": "reject"}
+                        ]]
+                    }
                 })
                 if res.get("ok"):
                     msg_id = str(res["result"]["message_id"])
