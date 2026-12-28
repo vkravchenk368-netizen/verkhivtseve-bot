@@ -18,13 +18,14 @@ QUERIES = [
     "Дніпропетровська область новини"
 ]
 
-RSS_FEEDS = [
-    f"https://google.com{urllib.parse.quote(q)}&hl=uk&gl=UA&ceid=UA:uk"
-    for q in QUERIES
-]
+def get_feeds():
+    base = "https://google.com"
+    tail = "&hl=uk&gl=UA&ceid=UA:uk"
+    return [base + urllib.parse.quote(q) + tail for q in QUERIES]
 
 def api_call(method, data):
-    url = f"https://telegram.org{BOT_TOKEN}/{method}"
+    base = "https://telegram.org"
+    url = base + BOT_TOKEN + "/" + method
     req = urllib.request.Request(
         url,
         data=json.dumps(data).encode("utf-8"),
@@ -90,7 +91,7 @@ def check_moderation(state):
 
 def fetch_and_send_news(state):
     sent_count = 0
-    for feed_url in RSS_FEEDS:
+    for feed_url in get_feeds():
         if sent_count >= 5:
             break
         try:
@@ -126,7 +127,7 @@ def fetch_and_send_news(state):
                     state["pending"][msg_id] = post_preview
                     sent_count += 1
         except Exception as e:
-            print(f"Feed error:", e)
+            print("Feed error:", e)
 
 if __name__ == "__main__":
     st = load_state()
