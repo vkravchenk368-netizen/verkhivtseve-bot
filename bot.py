@@ -1,10 +1,13 @@
 import os
+import time
 import json
 import urllib.request
 import urllib.parse
 import xml.etree.ElementTree as ET
 import html
 import re
+from http.server import HTTPServer, BaseHTTPRequestHandler
+import threading
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone, timedelta
 
@@ -40,7 +43,7 @@ def api_call(method, data):
         headers={"Content-Type": "application/json"}
     )
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception as e:
         print(f"API error ({method}):", e)
@@ -80,50 +83,6 @@ def rebuild_post_from_msg(msg):
     if link:
         return f"<b>{html.escape(title)}</b>\n\n🔗 <a href='{link}'>Читати джерело</a>"
     return f"<b>{html.escape(title)}</b>"
-
-def check_moderation(state):
-    updates = api_call("getUpdates", {"offset": state["offset"], "timeout": 5})
-    for upd in updates.get("result", []):
-        state["offset"] = upd["update_id"] + 1
-        cb = upd.get("callback_query")
-        if not cb or cb.get("from", {}).get("id") != ADMIN_ID:
-            continue
-        
-        data = cb.get("data", "")
-        msg = cb.get("message", {})
-        msg_id = str(msg.get("message_id", ""))
-        news_text = state["pending"].pop(msg_id, None) or rebuild_post_from_msg(msg)
-        
-        if data == "approve" and news_text:
-            final_post = f"{news_text}\n\n💙💛 НАШЕ ВЕРХІВЦЕВО"
-            res = api_call("sendMessage", {
-                "chat_id": CHANNEL_ID,
-                "text": final_post,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": False
-            })
-            if res.get("ok"):
-                api_call("editMessageText", {
-                    "chat_id": ADMIN_ID,
-                    "message_id": int(msg_id),
-                    "text": f"✅ <b>ОПУБЛИКОВАНО В КАНАЛ:</b>\n\n{news_text}",
-                    "parse_mode": "HTML"
-                })
-            else:
-                err = res.get("description", "неизвестная ошибка")
-                api_call("sendMessage", {
-                    "chat_id": ADMIN_ID,
-                    "text": f"⚠️ Не смог выложить в канал. Причина от Telegram:\n<code>{html.escape(str(err))}</code>",
-                    "parse_mode": "HTML"
-                })
-        elif data == "reject" and news_text:
-            api_call("editMessageText", {
-                "chat_id": ADMIN_ID,
-                "message_id": int(msg_id),
-                "text": f"❌ <b>ОТКЛОНЕНО:</b>\n\n{news_text}",
-                "parse_mode": "HTML"
-            })
-        api_call("answerCallbackQuery", {"callback_query_id": cb["id"]})
 
 def is_fresh(pub_date_str, max_hours=36):
     if not pub_date_str:
@@ -189,9 +148,74 @@ def fetch_and_send_news(state):
                     total_sent += 1
         except Exception as e:
             print("Feed error:", e)
+    save_state(state)
+
+class DummyHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Bot is alive")
+    def log_message(self, format, *args):
+        pass
+
+def start_web():
+    port = int(os.environ.get("PORT", 10000))
+    HTTPServer(("0.0.0.0", port), DummyHandler).serve_forever()
 
 if __name__ == "__main__":
+    threading.Thread(target=start_web, daemon=True).start()
     st = load_state()
-    check_moderation(st)
-    fetch_and_send_news(st)
-    save_state(st)
+    last_fetch = 0
+    print("Bot started 24/7...")
+    while True:
+        try:
+            if time.time() - last_fetch > 900:
+                fetch_and_send_news(st)
+                last_fetch = time.time()
+            
+            updates = api_call("getUpdates", {"offset": st["offset"], "timeout": 10})
+            for upd in updates.get("result", []):
+                st["offset"] = upd["update_id"] + 1
+                cb = upd.get("callback_query")
+                if not cb or cb.get("from", {}).get("id") != ADMIN_ID:
+                    continue
+                
+                data = cb.get("data", "")
+                msg = cb.get("message", {})
+                msg_id = str(msg.get("message_id", ""))
+                news_text = st["pending"].pop(msg_id, None) or rebuild_post_from_msg(msg)
+                
+                if data == "approve" and news_text:
+                    final_post = f"{news_text}\n\n💙💛 НАШЕ ВЕРХІВЦЕВО"
+                    res = api_call("sendMessage", {
+                        "chat_id": CHANNEL_ID,
+                        "text": final_post,
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": False
+                    })
+                    if res.get("ok"):
+                        api_call("editMessageText", {
+                            "chat_id": ADMIN_ID,
+                            "message_id": int(msg_id),
+                            "text": f"✅ <b>ОПУБЛИКОВАНО В КАНАЛ:</b>\n\n{news_text}",
+                            "parse_mode": "HTML"
+                        })
+                    else:
+                        err = res.get("description", "ошибка")
+                        api_call("sendMessage", {
+                            "chat_id": ADMIN_ID,
+                            "text": f"⚠️ Ошибка отправки в канал: <code>{html.escape(str(err))}</code>",
+                            "parse_mode": "HTML"
+                        })
+                elif data == "reject" and news_text:
+                    api_call("editMessageText", {
+                        "chat_id": ADMIN_ID,
+                        "message_id": int(msg_id),
+                        "text": f"❌ <b>ОТКЛОНЕНО:</b>\n\n{news_text}",
+                        "parse_mode": "HTML"
+                    })
+                api_call("answerCallbackQuery", {"callback_query_id": cb["id"]})
+                save_state(st)
+        except Exception as e:
+            print("Loop error:", e)
+            time.sleep(3)
