@@ -14,16 +14,16 @@ CHANNEL_ID = "-1005811520300"
 STATE_FILE = "state.json"
 
 QUERIES = [
-    "Верхівцеве when:7d",
-    "Верховцево when:7d",
-    "Верхівцівська громада when:7d",
-    "Кам'янський район новини when:1d",
-    "Дніпропетровська область новини when:1d"
+    "Верхівцеве OR Верховцево -графік -світла when:7d",
+    "Дніпропетровська область новини -графік -світла when:1d",
+    "головні новини України -графік -світла when:1d",
+    "новини світу головне when:1d"
 ]
 
 STOP_WORDS = [
-    "графік відключень", "без світла", "графік погодинних", 
-    "вул.", "пров.", "просп.", "бульв.", "гороскоп", "погода на"
+    "графік", "график", "відключен", "отключен", "без світла", 
+    "черг", "цек", "дтек", "alerts energy", "вул.", "пров.", 
+    "просп.", "бульв.", "гороскоп", "погода на"
 ]
 
 def get_feeds():
@@ -53,16 +53,19 @@ def load_state():
     return {"offset": 0, "seen": [], "pending": {}}
 
 def save_state(state):
-    state["seen"] = state["seen"][-300:]
+    state["seen"] = state["seen"][-400:]
     if len(state["pending"]) > 100:
         keys = list(state["pending"].keys())[-100:]
         state["pending"] = {k: state["pending"][k] for k in keys}
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
-def clean_html(raw_html):
+def clean_title(raw_html):
     text = re.sub(r"<[^>]+>", "", raw_html or "")
-    return html.unescape(text).strip()
+    text = html.unescape(text).strip()
+    if " - " in text:
+        text = text.rsplit(" - ", 1)[0].strip()
+    return text
 
 def rebuild_post_from_msg(msg):
     text = msg.get("text", "")
@@ -122,7 +125,7 @@ def check_moderation(state):
             })
         api_call("answerCallbackQuery", {"callback_query_id": cb["id"]})
 
-def is_fresh(pub_date_str, max_hours=48):
+def is_fresh(pub_date_str, max_hours=36):
     if not pub_date_str:
         return True
     try:
@@ -133,10 +136,11 @@ def is_fresh(pub_date_str, max_hours=48):
         return True
 
 def fetch_and_send_news(state):
-    sent_count = 0
+    total_sent = 0
     for feed_url in get_feeds():
-        if sent_count >= 5:
+        if total_sent >= 6:
             break
+        feed_sent = 0
         try:
             req = urllib.request.Request(feed_url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=15) as resp:
@@ -150,10 +154,10 @@ def fetch_and_send_news(state):
             )
             
             for item in items:
-                if sent_count >= 5:
+                if feed_sent >= 2 or total_sent >= 6:
                     break
                 link = (item.findtext("link") or "").strip()
-                title = clean_html(item.findtext("title"))
+                title = clean_title(item.findtext("title"))
                 pub_date = item.findtext("pubDate")
                 title_lower = title.lower()
                 
@@ -161,7 +165,7 @@ def fetch_and_send_news(state):
                     continue
                 if any(sw in title_lower for sw in STOP_WORDS):
                     continue
-                if not is_fresh(pub_date, max_hours=48):
+                if not is_fresh(pub_date, max_hours=36):
                     continue
                 
                 state["seen"].append(title)
@@ -181,7 +185,8 @@ def fetch_and_send_news(state):
                 if res.get("ok"):
                     msg_id = str(res["result"]["message_id"])
                     state["pending"][msg_id] = post_preview
-                    sent_count += 1
+                    feed_sent += 1
+                    total_sent += 1
         except Exception as e:
             print("Feed error:", e)
 
