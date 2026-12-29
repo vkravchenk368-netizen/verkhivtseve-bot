@@ -97,7 +97,7 @@ def is_fresh(pub_date_str, max_hours=36):
 def fetch_and_send_news(state):
     total_sent = 0
     for feed_url in get_feeds():
-        if total_sent >= 6:
+        if total_sent >= 12:
             break
         feed_sent = 0
         try:
@@ -113,7 +113,7 @@ def fetch_and_send_news(state):
             )
             
             for item in items:
-                if feed_sent >= 2 or total_sent >= 6:
+                if feed_sent >= 3 or total_sent >= 12:
                     break
                 link = (item.findtext("link") or "").strip()
                 title = clean_title(item.findtext("title"))
@@ -169,7 +169,7 @@ if __name__ == "__main__":
     print("Bot started 24/7...")
     while True:
         try:
-            if time.time() - last_fetch > 900:
+            if time.time() - last_fetch > 7200:
                 fetch_and_send_news(st)
                 last_fetch = time.time()
             
